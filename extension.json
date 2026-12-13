@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "jubilant-memory",
+  "name": "Media Hub",
+  "version": "1.0.0",
+  "author": "Yuiitsre",
+  "description": "Fast online video search, universal platform link grabber, batch URL queue, and instant quality downloader add-on for DownByIt.",
+  "icon": "icon.png",
+  "entry": "index.html",
+  "files": [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "icon.png",
+    "icon.svg"
+  ],
+  "filesTabTitle": "Files",
+  "showActiveInFiles": true,
+  "theme": {
+    "isDark": true,
+    "background": "#000000",
+    "surface": "#0C0C0E",
+    "surfaceSecondary": "#1C1C1E",
+    "accent": "#0A84FF",
+    "labelPrimary": "#FFFFFF",
+    "labelSecondary": "#9E9EAA"
+  },
+  "navigation": [
+    {
+      "id": "search",
+      "label": "Search",
+      "icon": "search",
+      "kind": "extension_view",
+      "route": "#/search"
+    },
+    {
+      "id": "grab",
+      "label": "Web Grab",
+      "icon": "explore",
+      "kind": "extension_view",
+      "route": "#/grab"
+    },
+    {
+      "id": "downloads",
+      "label": "Downloads",
+      "icon": "download",
+      "kind": "native_downloads"
+    },
+    {
+      "id": "files",
+      "label": "Files",
+      "icon": "files",
+      "kind": "native_files"
+    },
+    {
+      "id": "settings",
+      "label": "Settings",
+      "icon": "settings",
+      "kind": "native_settings"
+    }
+  ]
+}
