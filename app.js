@@ -2,9 +2,9 @@
   'use strict';
 
   /* ============================================================================
-   * jubilant-memory v2.1.0 — Media Search & Stream (DownByIt Add-On)
-   * - Inline YouTube Search + Shorts/Reels Vertical & 16:9 Video Previews
-   * - YouTube BotGuard PoToken (pot=) stream extraction via Chromium WebView
+   * jubilant-memory v3.2.0 — Media Search & Stream (DownByIt Add-On)
+   * - Inline YouTube Search + Direct ANDROID_VR / IOS / Silent Token Extraction
+   * - Zero background audio/video playback during download resolution
    * - 530+ Supported Video Platforms Registry (sites.js) + Embedded Catcher
    * - Verified Instagram Reels (oEmbed + kkinstagram CDN + Sniff), TikTok,
    *   Reddit, Pinterest, X/Twitter, Vimeo, Dailymotion, Streamable, Redgifs,
@@ -35,6 +35,7 @@
   ];
 
   const IOS_UA = 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)';
+  const ANDROID_VR_UA = 'com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
   const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
   const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36';
   const BOT_UA = 'TelegramBot (like TwitterBot)';
@@ -260,11 +261,91 @@
   function stripRangeQueryParams(rawUrl) {
     try {
       const u = new URL(rawUrl);
-      ['range', 'rn', 'rbuf', 'ump', 'srfvp', 'alr'].forEach(p => u.searchParams.delete(p));
+      ['range', 'rn', 'rbuf', 'ump', 'srfvp', 'alr', 'cpn'].forEach(p => u.searchParams.delete(p));
       return u.toString();
     } catch (_) {
       return rawUrl;
     }
+  }
+
+  let cachedVisitorData = '';
+  async function getYouTubeVisitorData() {
+    if (cachedVisitorData) return cachedVisitorData;
+    try {
+      const r = await nativeFetch('https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': ANDROID_VR_UA },
+        body: JSON.stringify({
+          context: { client: { clientName: 'ANDROID_VR', clientVersion: '1.62.27', androidSdkVersion: 32, osName: 'Android', osVersion: '12L', hl: 'en', gl: 'US' } }
+        })
+      });
+      if (r && r.ok && r.text) {
+        const j = JSON.parse(r.text);
+        if (j?.responseContext?.visitorData) cachedVisitorData = j.responseContext.visitorData;
+      }
+    } catch (_) {}
+    return cachedVisitorData;
+  }
+
+  async function probeStreamRangeOk(url, ua) {
+    if (!url) return false;
+    try {
+      const r = await nativeFetch(url, {
+        method: 'GET',
+        headers: { 'User-Agent': ua || ANDROID_VR_UA, 'Range': 'bytes=1500000-1502047' }
+      });
+      return Boolean(r && (r.status === 200 || r.status === 206));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function fetchInnerTubeClient(videoId, clientType, visitorData = '') {
+    const isVr = clientType === 'ANDROID_VR';
+    const ua = isVr ? ANDROID_VR_UA : IOS_UA;
+    const client = isVr
+      ? {
+          clientName: 'ANDROID_VR',
+          clientVersion: '1.62.27',
+          androidSdkVersion: 32,
+          deviceMake: 'Oculus',
+          deviceModel: 'Quest 3',
+          osName: 'Android',
+          osVersion: '12L',
+          hl: 'en',
+          gl: 'US',
+          ...(visitorData ? { visitorData } : {})
+        }
+      : {
+          clientName: 'IOS',
+          clientVersion: '20.10.4',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.3.1.22D72',
+          hl: 'en',
+          gl: 'US'
+        };
+
+    const headers = { 'Content-Type': 'application/json', 'User-Agent': ua };
+    if (isVr && visitorData) headers['X-Goog-Visitor-Id'] = visitorData;
+    if (!isVr) {
+      headers['X-YouTube-Client-Name'] = '5';
+      headers['X-YouTube-Client-Version'] = '20.10.4';
+    }
+
+    const res = await nativeFetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ videoId, context: { client }, contentCheckOk: true, racyCheckOk: true })
+    });
+    if (!res || !res.ok || !res.text) return null;
+    const data = JSON.parse(res.text);
+    const playStatus = data?.playabilityStatus?.status || '';
+    const sd = data?.streamingData || {};
+    const adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : [];
+    const muxed = Array.isArray(sd.formats) ? sd.formats : [];
+    return { clientType, ua, playStatus, data, adaptive, muxed, all: [...adaptive, ...muxed] };
   }
 
   function qualityTagToYtLabel(height) {
@@ -279,7 +360,7 @@
   }
 
   async function resolveYouTubeMetadataFast(videoId, isShortUrl) {
-    // Query IOS client purely for rich metadata, exact quality sizes, and preview frame
+    // Query ANDROID_VR (direct unthrottled downloads!) + IOS (rich metadata/sizes) IN PARALLEL
     let title = '';
     let channel = '';
     let duration = '';
@@ -288,37 +369,23 @@
       : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
     const byHeight = new Map();
     let bestAudioSize = 0;
+    let bestAudioDirect = null;
+    let previewUrl = '';
 
     try {
-      const res = await nativeFetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': IOS_UA,
-          'X-YouTube-Client-Name': '5',
-          'X-YouTube-Client-Version': '20.10.4'
-        },
-        body: JSON.stringify({
-          videoId,
-          context: {
-            client: {
-              clientName: 'IOS',
-              clientVersion: '20.10.4',
-              deviceMake: 'Apple',
-              deviceModel: 'iPhone16,2',
-              osName: 'iPhone',
-              osVersion: '18.3.1.22D72',
-              hl: 'en',
-              gl: 'US'
-            }
-          },
-          contentCheckOk: true,
-          racyCheckOk: true
-        })
-      });
-      if (res && res.ok && res.text) {
-        const data = JSON.parse(res.text);
-        const det = data.videoDetails || {};
+      const vis = await getYouTubeVisitorData();
+      const [vrRes, iosRes] = await Promise.allSettled([
+        fetchInnerTubeClient(videoId, 'ANDROID_VR', vis),
+        fetchInnerTubeClient(videoId, 'IOS')
+      ]);
+
+      const vr = vrRes.status === 'fulfilled' ? vrRes.value : null;
+      const ios = iosRes.status === 'fulfilled' ? iosRes.value : null;
+      const vrHasUrls = Boolean(vr && vr.playStatus === 'OK' && vr.all.some(f => f.url));
+      const primary = vrHasUrls ? vr : (ios && ios.all.some(f => f.url) ? ios : (vr || ios));
+
+      if (primary && primary.data) {
+        const det = primary.data.videoDetails || ios?.data?.videoDetails || {};
         title = det.title || title;
         channel = det.author || channel;
         const durSec = Number(det.lengthSeconds || 0);
@@ -326,8 +393,6 @@
         const thumbs = det.thumbnail && Array.isArray(det.thumbnail.thumbnails) ? det.thumbnail.thumbnails : [];
         if (thumbs.length) poster = thumbs[thumbs.length - 1].url || poster;
 
-        const sd = data.streamingData || {};
-        const all = [...(sd.adaptiveFormats || []), ...(sd.formats || [])];
         const est = (f) => {
           const cl = Number(f.contentLength || 0);
           if (cl > 0) return cl;
@@ -335,16 +400,31 @@
           return durSec > 0 && br > 0 ? Math.round((br / 8) * durSec) : 0;
         };
 
-        const bestAud = all.filter(f => String(f.mimeType || '').startsWith('audio/'))
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
-        if (bestAud) bestAudioSize = est(bestAud);
+        const bestAud = primary.all
+          .filter(f => String(f.mimeType || '').startsWith('audio/'))
+          .sort((a, b) => (String(a.mimeType).includes('audio/mp4') ? -1 : 1) - (String(b.mimeType).includes('audio/mp4') ? -1 : 1) || (b.bitrate || 0) - (a.bitrate || 0))[0];
 
-        for (const f of all) {
+        if (bestAud) {
+          bestAudioSize = est(bestAud);
+          if (bestAud.url && vrHasUrls) {
+            bestAudioDirect = {
+              url: bestAud.url,
+              bytes: bestAudioSize,
+              ytWatchId: videoId,
+              verifiedClient: 'ANDROID_VR',
+              headers: { 'User-Agent': ANDROID_VR_UA }
+            };
+          }
+        }
+
+        const muxedPreview = primary.muxed.find(f => f.url && (f.height || 0) <= 480) || primary.muxed.find(f => f.url);
+        if (muxedPreview) previewUrl = muxedPreview.url;
+
+        for (const f of primary.all) {
           const mime = String(f.mimeType || '');
           if (!mime.startsWith('video/')) continue;
           const h = Number(f.height || 0);
           if (!h) continue;
-          // Prioritize avc1 (H.264) over av01/vp9 for universal MP4 speed & playback
           const isAvc = mime.includes('avc1');
           const isMp4 = mime.includes('video/mp4');
           const fps = Number(f.fps || 30);
@@ -360,8 +440,10 @@
               bytes: rawB > 0 ? rawB + bestAudioSize : 0,
               itag: f.itag,
               ytWatchId: videoId,
-              url: '', // Resolved via PoToken Chromium WebView or Invidious at dispatch time
-              audioUrl: '',
+              verifiedClient: vrHasUrls ? 'ANDROID_VR' : '',
+              url: (vrHasUrls && f.url) ? f.url : '',
+              audioUrl: (vrHasUrls && bestAudioDirect) ? bestAudioDirect.url : '',
+              headers: vrHasUrls ? { 'User-Agent': ANDROID_VR_UA } : {},
               _score: score
             });
           }
@@ -399,54 +481,96 @@
       duration,
       poster,
       streams,
-      bestAudio: { bytes: bestAudioSize, ytWatchId: videoId, url: '' },
-      previewUrl: ''
+      bestAudio: bestAudioDirect || { bytes: bestAudioSize, ytWatchId: videoId, url: '' },
+      previewUrl
     };
   }
 
   /**
-   * Mints genuine BotGuard poToken (pot=) + deciphered n= playable streams inside
-   * Android Chromium WebView for YouTube, bypassing the unauthenticated >1MB 403 cap!
+   * Resolves playable direct MP4/M4A download streams WITHOUT audible background playback:
+   * 1. Pre-resolved ANDROID_VR URL verified via >1.5MB Byte-Range probe (0 WebView!)
+   * 2. Fresh ANDROID_VR / IOS InnerTube verified >1.5MB Byte-Range (0 WebView!)
+   * 3. Silent muted token-only Chromium fallback ONLY if InnerTube hits bot-check
    */
-  async function resolveLiveYouTubeStreams(videoId, preferredHeight, audioOnly) {
+  async function resolveLiveYouTubeStreams(videoId, preferredHeight, audioOnly, preChosen = null) {
+    // 1. Instant Zero-Playback path if ANDROID_VR already supplied valid full-range URLs
+    if (preChosen && preChosen.verifiedClient === 'ANDROID_VR' && preChosen.url) {
+      const checkUrl = audioOnly ? preChosen.url : preChosen.url;
+      if (await probeStreamRangeOk(checkUrl, ANDROID_VR_UA)) {
+        return {
+          url: preChosen.url,
+          audioUrl: audioOnly ? '' : (preChosen.audioUrl || ''),
+          headers: { 'User-Agent': ANDROID_VR_UA }
+        };
+      }
+    }
+
+    // 2. Try ANDROID_VR + IOS InnerTube directly (no WebView playback!)
+    const vis = await getYouTubeVisitorData();
+    for (const cType of ['ANDROID_VR', 'IOS']) {
+      try {
+        const res = await fetchInnerTubeClient(videoId, cType, vis);
+        if (!res || res.playStatus !== 'OK' || !res.all.length) continue;
+        const ua = res.ua;
+        const aud = res.all
+          .filter(f => f.url && String(f.mimeType || '').startsWith('audio/'))
+          .sort((a, b) => (String(a.mimeType).includes('audio/mp4') ? -1 : 1) - (String(b.mimeType).includes('audio/mp4') ? -1 : 1) || (b.bitrate || 0) - (a.bitrate || 0))[0];
+        const vid = res.all
+          .filter(f => f.url && String(f.mimeType || '').startsWith('video/'))
+          .sort((a, b) => Math.abs((a.height || 0) - preferredHeight) - Math.abs((b.height || 0) - preferredHeight))[0];
+        const probeTarget = audioOnly ? aud?.url : (vid?.url || aud?.url);
+        if (probeTarget && await probeStreamRangeOk(probeTarget, ua)) {
+          return {
+            url: audioOnly ? aud.url : vid.url,
+            audioUrl: audioOnly ? '' : (aud?.url || ''),
+            headers: { 'User-Agent': ua }
+          };
+        }
+      } catch (_) {}
+    }
+
+    // 3. Last resort ONLY if YouTube gated InnerTube: strictly muted silent token capture
     const qTag = qualityTagToYtLabel(preferredHeight);
     const evalJs = `
-      setTimeout(function(){
-        try{
-          var p = document.getElementById('movie_player');
-          if(p && p.setPlaybackQualityRange) p.setPlaybackQualityRange('${qTag}','${qTag}');
-          if(p && p.playVideo) p.playVideo();
-        }catch(e){}
-      }, 900);
+      (function(){
+        var muteAll = function(){
+          try {
+            document.querySelectorAll('video,audio').forEach(function(v){ v.muted = true; v.volume = 0; });
+            var p = document.getElementById('movie_player');
+            if(p){ if(p.mute) p.mute(); if(p.setVolume) p.setVolume(0); }
+          } catch(e){}
+        };
+        muteAll();
+        var t = setInterval(muteAll, 120);
+        setTimeout(function(){ clearInterval(t); }, 5500);
+        setTimeout(function(){
+          try {
+            muteAll();
+            var p = document.getElementById('movie_player');
+            if(p && p.setPlaybackQualityRange) p.setPlaybackQualityRange('${qTag}','${qTag}');
+            if(p && p.playVideo) p.playVideo();
+            muteAll();
+          } catch(e){}
+        }, 650);
+      })();
     `;
 
-    // 1. Primary: Mobile Watch page inside real Chromium WebView (mints real pot= on googlevideo!)
-    let sniff = await nativeSniff(`https://m.youtube.com/watch?v=${videoId}`, {
-      waitMs: 7800,
+    const sniff = await nativeSniff(`https://m.youtube.com/watch?v=${videoId}`, {
+      waitMs: 5500,
       userAgent: MOBILE_UA,
       cookies: 'CONSENT=YES+cb.20240101-01-p0.en+FX+999',
       evalScript: evalJs,
-      stopOnMatch: false
+      stopOnMatch: true
     });
 
-    let streams = Array.isArray(sniff.streams) ? sniff.streams : [];
-    if (!streams.some(s => s && s.url && s.url.includes('googlevideo.com/videoplayback'))) {
-      sniff = await nativeSniff(`https://www.youtube.com/embed/${videoId}?autoplay=1&playsinline=1`, {
-        waitMs: 6800,
-        userAgent: MOBILE_UA,
-        referer: 'https://www.youtube.com/',
-        cookies: 'CONSENT=YES+cb.20240101-01-p0.en+FX+999',
-        evalScript: evalJs,
-        stopOnMatch: false
-      });
-      streams = Array.isArray(sniff.streams) ? sniff.streams : [];
-    }
+    const streams = Array.isArray(sniff.streams) ? sniff.streams : [];
     const cookies = sniff.cookies || '';
     const ua = sniff.userAgent || MOBILE_UA;
 
     const googlevideoAll = streams.filter(s => s && s.url && s.url.includes('googlevideo.com/videoplayback'));
-    const withPot = googlevideoAll.filter(s => s.url.includes('pot='));
-    const pool = withPot.length ? withPot : googlevideoAll;
+    const cleanPool = googlevideoAll.filter(s => !s.url.includes('ump=1'));
+    const withPot = (cleanPool.length ? cleanPool : googlevideoAll).filter(s => s.url.includes('pot='));
+    const pool = withPot.length ? withPot : (cleanPool.length ? cleanPool : googlevideoAll);
 
     let bestVideoUrl = '';
     let bestAudioUrl = '';
@@ -470,59 +594,19 @@
       return {
         url: bestAudioUrl,
         audioUrl: '',
-        headers: {
-          'User-Agent': ua,
-          'Referer': 'https://m.youtube.com/',
-          ...(cookies ? { 'Cookie': cookies } : {})
-        }
+        headers: { 'User-Agent': ua, 'Referer': 'https://m.youtube.com/', ...(cookies ? { 'Cookie': cookies } : {}) }
       };
-    }
-
-    if (bestVideoUrl && (bestAudioUrl || audioOnly)) {
-      return {
-        url: audioOnly ? bestAudioUrl : bestVideoUrl,
-        audioUrl: audioOnly ? '' : bestAudioUrl,
-        headers: {
-          'User-Agent': ua,
-          'Referer': 'https://m.youtube.com/',
-          ...(cookies ? { 'Cookie': cookies } : {})
-        }
-      };
-    }
-
-    // 2. Fallback: Public Invidious instances (direct non-PoToken streams when instance healthy)
-    for (const inst of INVIDIOUS_INSTANCES) {
-      try {
-        const res = await nativeFetch(`${inst}/api/v1/videos/${videoId}`);
-        if (!res || !res.ok || !res.text) continue;
-        const j = JSON.parse(res.text);
-        const ad = Array.isArray(j.adaptiveStreams) ? j.adaptiveStreams : [];
-        const fmt = Array.isArray(j.formatStreams) ? j.formatStreams : [];
-        const aStream = ad.find(s => String(s.type || '').startsWith('audio/mp4')) || ad.find(s => String(s.type || '').startsWith('audio/'));
-        const vStream = ad
-          .filter(s => String(s.type || '').startsWith('video/mp4'))
-          .sort((a, b) => Math.abs(parseInt(a.qualityLabel || '0', 10) - preferredHeight) - Math.abs(parseInt(b.qualityLabel || '0', 10) - preferredHeight))[0];
-        if (audioOnly && aStream && aStream.url) {
-          return { url: aStream.url, audioUrl: '', headers: { 'User-Agent': DESKTOP_UA } };
-        }
-        if (vStream && vStream.url && aStream && aStream.url) {
-          return { url: vStream.url, audioUrl: aStream.url, headers: { 'User-Agent': DESKTOP_UA } };
-        }
-        if (fmt.length && fmt[0].url) {
-          return { url: fmt[fmt.length - 1].url, audioUrl: '', headers: { 'User-Agent': DESKTOP_UA } };
-        }
-      } catch (_) {}
     }
 
     if (bestVideoUrl) {
       return {
-        url: bestVideoUrl,
-        audioUrl: bestAudioUrl,
-        headers: { 'User-Agent': ua, 'Referer': 'https://m.youtube.com/' }
+        url: (audioOnly && bestAudioUrl) ? bestAudioUrl : bestVideoUrl,
+        audioUrl: audioOnly ? '' : bestAudioUrl,
+        headers: { 'User-Agent': ua, 'Referer': 'https://m.youtube.com/', ...(cookies ? { 'Cookie': cookies } : {}) }
       };
     }
 
-    throw new Error('Could not acquire playable YouTube stream token; try opening in Private Browser');
+    throw new Error('Could not acquire downloadable stream; try another quality or Private Search');
   }
 
   /* ===================== MULTI-PLATFORM EXTRACTORS ========================= */
@@ -1425,7 +1509,8 @@
         const live = await resolveLiveYouTubeStreams(
           chosen.ytWatchId,
           chosen.height || 720,
-          sh.mode === 'audio'
+          sh.mode === 'audio',
+          chosen
         );
         targetUrl = live.url;
         audioUrl = live.audioUrl || '';

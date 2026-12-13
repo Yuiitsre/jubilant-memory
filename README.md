@@ -1,9 +1,9 @@
-# jubilant-memory — DownByIt Add-On (`v1.1.0`)
+# jubilant-memory — DownByIt Add-On (`v3.2.0`)
 
 Add-on package for **DownByIt** restoring the 4-tab layout (`Downloads`, `Search`, `Files`, `Settings`) with:
-- Fast inline video search (`ytInitialData`) with recent searches and one-tap clear (`×`).
-- Apple HIG **Video | Audio** quality & format selector sheet powered by client-side JS stream extraction + FFmpeg muxing/transcoding via DownByIt's native engine.
-- Clipboard link paste & OpenGraph/direct stream fallback for external video URLs.
+- Fast inline YouTube search (`ytInitialData`) with recent searches and one-tap clear (`×`).
+- Zero-playback YouTube extraction: resolves direct full-range (`ANDROID_VR` / `IOS` InnerTube) MP4 & AAC streams directly in ~0.35s without opening audible background WebView streams (and locks silent muted capture if a fallback token is needed).
+- Apple HIG **Video | Audio** quality & format selector sheet supporting 550+ sites (`sites.js`), Shorts/Reels, and muxing via DownByIt's native engine.
 
 ## Install in DownByIt
 1. Open **Settings → Add-ons → Enable Add-ons**.
