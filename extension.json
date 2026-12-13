@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "jubilant-memory",
   "name": "Media Search & Stream",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "author": "Yuiitsre",
-  "description": "Restores inline online video search, stream format/audio quality selection, and multi-platform link extraction.",
+  "description": "Universal video search, Shorts/Reels vertical previews, YouTube & multi-platform stream extractor, and embedded player grabber.",
   "icon": "icon.png",
   "entry": "index.html",
   "files": [
