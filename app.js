@@ -2,42 +2,37 @@
   'use strict';
 
   /* ============================================================================
-   * Media Hub (jubilant-memory) — DownByIt Add-On Extension
-   * - Fast video search (ytInitialData via native OkHttp bridge)
-   * - Universal link inspector & multi-platform stream grabber
-   * - Batch link queue & live active downloads strip
+   * jubilant-memory v1.1.0 — DownByIt Add-On
+   * Restores original 4-tab Apple HIG Search + Video/Audio Quality Picker
+   * & multi-platform JS stream extractor (zero yt-dlp dependency).
    * ============================================================================ */
 
   const KEYS = {
-    RECENTS: 'jm_recent_queries_v1',
-    RESULTS: 'jm_last_results_v1',
-    QUERY: 'jm_last_query_v1'
+    RECENTS: 'jm_recent_queries_v2',
+    RESULTS: 'jm_last_results_v2',
+    QUERY: 'jm_last_query_v2'
   };
 
   const QUICK_TOPICS = [
-    '4K HDR 60fps',
-    '8K Nature',
-    'Tech Reviews',
-    'Lo-Fi Focus',
-    'Podcasts',
-    'Game Trailers',
-    'Live Concerts'
+    '4K HDR',
+    'Music Mix',
+    'Tech Review',
+    'Podcast',
+    'Game Trailer',
+    'Live Concert'
   ];
 
-  const PLATFORMS = [
-    { name: 'YouTube & Shorts', desc: 'Up to 8K HDR · Audio M4A/MP3' },
-    { name: 'Instagram & Reels', desc: 'Posts, Stories & Reels' },
-    { name: 'Reddit & TikTok', desc: 'Auto video + audio mux' },
-    { name: 'X / Vimeo / Twitch', desc: 'Clips, VODs & Streams' },
-    { name: 'HLS (.m3u8) / DASH', desc: 'Adaptive multi-bitrate' },
-    { name: 'Direct 32-Thread', desc: 'ZIP, ISO, APK, PDF & MP4' }
+  const AUDIO_OPTIONS = [
+    { id: 'mp3_320', label: '320 kbps · High', ext: 'mp3', sub: 'MP3 Audio' },
+    { id: 'm4a_256', label: '256 kbps · AAC', ext: 'm4a', sub: 'M4A Audio' },
+    { id: 'mp3_192', label: '192 kbps · Standard', ext: 'mp3', sub: 'MP3 Audio' },
+    { id: 'opus_160', label: '160 kbps · WebM', ext: 'opus', sub: 'OPUS Audio' },
+    { id: 'm4a_128', label: '128 kbps · Compact', ext: 'm4a', sub: 'M4A Audio' }
   ];
 
   const ICONS = {
     search: '<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>',
     download: '<svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>',
-    bolt: '<svg viewBox="0 0 24 24"><path d="M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66l.1-.16L13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15L11 21z"/></svg>',
-    arrow: '<svg viewBox="0 0 24 24"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/></svg>',
     paste: '<svg viewBox="0 0 24 24"><path d="M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z"/></svg>'
   };
 
@@ -55,36 +50,71 @@
     error: null,
     results: loadJson(KEYS.RESULTS, []),
     recents: loadJson(KEYS.RECENTS, []),
-    grabUrl: '',
-    batchText: '',
     downloads: [],
-    downloadsSig: ''
+    downloadsSig: '',
+    sheet: null // { video, loading, error, mode: 'video'|'audio', container: 'mp4'|'mkv', streams: [], audioStream: null, selectedIdx: 0 }
   };
 
   function esc(str) {
     return String(str == null ? '' : str)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function toast(msg) {
     if (window.DownByIt && window.DownByIt.showToast) window.DownByIt.showToast(msg);
   }
 
-  function formatSpeed(bps) {
-    const n = Number(bps) || 0;
-    if (n <= 0) return '';
-    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB/s`;
-    return `${Math.round(n / 1024)} KB/s`;
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return 'Auto';
+    if (n >= 1073741824) return `${(n / 1073741824).toFixed(2)} GB`;
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    if (!s) return '';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (x) => String(x).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+  }
+
+  function looksLikeUrl(input) {
+    const t = String(input || '').trim();
+    return /^https?:\/\//i.test(t) || /^(www\.)?(youtube\.com|youtu\.be|m\.youtube\.com|music\.youtube\.com|instagram\.com|reddit\.com|tiktok\.com|x\.com|twitter\.com|vimeo\.com)\//i.test(t);
+  }
+
+  function normalizeUrl(input) {
+    const t = String(input || '').trim();
+    return /^https?:\/\//i.test(t) ? t : `https://${t}`;
+  }
+
+  function extractVideoId(url) {
+    const u = String(url || '');
+    const m = u.match(/(?:v=|\/shorts\/|\/live\/|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : null;
   }
 
   function syncNav() {
-    const canBack = Boolean(state.route.startsWith('#/search') && (state.query || state.results.length));
+    const canBack = Boolean(state.sheet || state.query || state.results.length);
     if (window.DownByIt && window.DownByIt.updateNavState) {
-      window.DownByIt.updateNavState(state.route, canBack);
+      window.DownByIt.updateNavState(state.route || '#/search', canBack);
     }
   }
 
-  /* ===================== VIDEO SEARCH PARSER =============================== */
+  async function nativeFetch(url, options) {
+    if (window.DownByIt && window.DownByIt.fetch) {
+      return await window.DownByIt.fetch(url, options || {});
+    }
+    const r = await fetch(url, options);
+    return { ok: r.ok, status: r.status, finalUrl: r.url, text: await r.text() };
+  }
+
+  /* ===================== YOUTUBE SEARCH PARSER ============================= */
 
   function extractYtInitialData(html) {
     const markers = ['var ytInitialData = ', 'window["ytInitialData"] = '];
@@ -94,7 +124,7 @@
       let i = start + marker.length;
       while (i < html.length && html[i] !== '{') i++;
       if (i >= html.length) continue;
-      let depth = 0; let inStr = false; let escape = false;
+      let depth = 0, inStr = false, escape = false;
       for (let j = i; j < html.length; j++) {
         const ch = html[j];
         if (inStr) {
@@ -114,40 +144,42 @@
     return null;
   }
 
-  function readRunsText(obj) {
+  function textOf(obj) {
     if (!obj) return '';
-    if (obj.simpleText) return String(obj.simpleText).trim();
-    if (Array.isArray(obj.runs)) return obj.runs.map(r => r && r.text ? r.text : '').join('').trim();
+    if (typeof obj.simpleText === 'string') return obj.simpleText;
+    if (Array.isArray(obj.runs)) return obj.runs.map(r => r && r.text ? r.text : '').join('');
     return '';
   }
 
-  function collectVideos(node, out, seen, limit = 24) {
-    if (!node || out.length >= limit) return;
+  function collectVideos(node, out, seen, limit) {
+    if (!node || typeof node !== 'object' || out.length >= limit) return;
     if (Array.isArray(node)) {
-      for (const el of node) {
+      for (const item of node) {
         if (out.length >= limit) break;
-        collectVideos(el, out, seen, limit);
+        collectVideos(item, out, seen, limit);
       }
       return;
     }
-    if (typeof node !== 'object') return;
     if (node.videoRenderer && node.videoRenderer.videoId) {
       const vr = node.videoRenderer;
-      const vid = String(vr.videoId);
-      if (!seen.has(vid)) {
-        seen.add(vid);
-        const title = readRunsText(vr.title);
+      const id = vr.videoId;
+      if (!seen.has(id)) {
+        seen.add(id);
+        const thumbs = vr.thumbnail && Array.isArray(vr.thumbnail.thumbnails) ? vr.thumbnail.thumbnails : [];
+        const bestThumb = thumbs.length ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+        const title = textOf(vr.title);
+        const channel = textOf(vr.ownerText) || textOf(vr.shortBylineText);
+        const views = textOf(vr.shortViewCountText) || textOf(vr.viewCountText);
+        const duration = textOf(vr.lengthText);
         if (title) {
-          const thumbs = vr.thumbnail && Array.isArray(vr.thumbnail.thumbnails) ? vr.thumbnail.thumbnails : [];
-          const bestThumb = (thumbs[thumbs.length - 1] && thumbs[thumbs.length - 1].url) || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
           out.push({
-            id: vid,
-            url: `https://www.youtube.com/watch?v=${vid}`,
+            id,
             title,
-            channel: readRunsText(vr.ownerText) || readRunsText(vr.longBylineText) || 'Video',
-            duration: readRunsText(vr.lengthText),
-            views: readRunsText(vr.shortViewCountText),
-            thumb: bestThumb
+            channel,
+            views,
+            duration: duration && !/live/i.test(duration) ? duration : (vr.lengthText ? duration : 'LIVE'),
+            thumb: bestThumb,
+            url: `https://www.youtube.com/watch?v=${id}`
           });
         }
       }
@@ -159,35 +191,201 @@
     }
   }
 
-  async function runVideoSearch(overrideQuery) {
-    const q = String(overrideQuery != null ? overrideQuery : state.query).trim();
-    if (!q) return;
-    state.query = q;
+  /* ===================== JS STREAM EXTRACTOR =============================== */
+
+  async function resolveYouTubeStreams(videoId) {
+    const res = await nativeFetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)',
+        'X-YouTube-Client-Name': '5',
+        'X-YouTube-Client-Version': '20.10.4'
+      },
+      body: JSON.stringify({
+        videoId,
+        context: {
+          client: {
+            clientName: 'IOS',
+            clientVersion: '20.10.4',
+            deviceMake: 'Apple',
+            deviceModel: 'iPhone16,2',
+            osName: 'iPhone',
+            osVersion: '18.3.1.22D72',
+            hl: 'en',
+            gl: 'US'
+          }
+        },
+        contentCheckOk: true,
+        racyCheckOk: true
+      })
+    });
+    if (!res || !res.ok || !res.text) {
+      throw new Error(`Extractor status ${res ? res.status : 0}`);
+    }
+    const data = JSON.parse(res.text);
+    const playStatus = data && data.playabilityStatus && data.playabilityStatus.status;
+    if (playStatus && playStatus !== 'OK') {
+      throw new Error((data.playabilityStatus && data.playabilityStatus.reason) || playStatus);
+    }
+
+    const details = data.videoDetails || {};
+    const sd = data.streamingData || {};
+    const adaptive = Array.isArray(sd.adaptiveFormats) ? sd.adaptiveFormats : [];
+    const progressive = Array.isArray(sd.formats) ? sd.formats : [];
+    const all = [...adaptive, ...progressive].filter(f => f && f.url);
+
+    // Pick best AAC/M4A audio stream for FFmpeg muxing and pure audio downloads
+    const audios = all
+      .filter(f => String(f.mimeType || '').startsWith('audio/'))
+      .sort((a, b) => {
+        const aM4a = String(a.mimeType || '').includes('mp4a') ? 1 : 0;
+        const bM4a = String(b.mimeType || '').includes('mp4a') ? 1 : 0;
+        if (aM4a !== bM4a) return bM4a - aM4a;
+        return (b.bitrate || 0) - (a.bitrate || 0);
+      });
+    const bestAudio = audios[0] || null;
+
+    const durSec = Number(details.lengthSeconds || 0);
+    const estimateBytes = (fmt) => {
+      const cl = Number(fmt.contentLength || 0);
+      if (cl > 0) return cl;
+      const br = Number(fmt.bitrate || 0);
+      return durSec > 0 && br > 0 ? Math.round((br / 8) * durSec) : 0;
+    };
+
+    const audioBytes = bestAudio ? estimateBytes(bestAudio) : 0;
+    const hlsUrl = sd.hlsManifestUrl || null;
+
+    // Deduplicate video qualities cleanly (1080p/720p/480p/360p/240p/144p), preferring AVC1/MP4
+    const byHeight = new Map();
+    for (const f of all) {
+      const mime = String(f.mimeType || '');
+      if (!mime.startsWith('video/')) continue;
+      const h = Number(f.height || 0);
+      if (!h) continue;
+      const isMuxed = mime.includes('mp4a') || (progressive.includes(f) && (f.audioQuality || '').length > 0);
+      const isMp4 = mime.includes('video/mp4');
+      const fps = Number(f.fps || 30);
+      const score = (isMp4 ? 10000 : 0) + (fps >= 50 ? 500 : 0) + (isMuxed ? 200 : 0) + (f.bitrate || 0) / 100000;
+      const prev = byHeight.get(h);
+      if (!prev || score > prev._score) {
+        const rawBytes = estimateBytes(f);
+        const totalBytes = rawBytes > 0 ? rawBytes + (!isMuxed ? audioBytes : 0) : 0;
+        byHeight.set(h, {
+          height: h,
+          fps,
+          label: `${h}p${fps >= 50 ? `${fps}` : ''}`,
+          badge: h >= 1080 ? 'Full HD' : (h >= 720 ? 'HD' : (h >= 480 ? 'SD' : 'Data Saver')),
+          url: f.url,
+          audioUrl: !isMuxed && bestAudio ? bestAudio.url : '',
+          bytes: totalBytes,
+          _score: score
+        });
+      }
+    }
+
+    const streams = Array.from(byHeight.values()).sort((a, b) => b.height - a.height);
+    if (!streams.length && hlsUrl) {
+      streams.push({
+        height: 1080,
+        fps: 30,
+        label: 'Best Adaptive (HLS)',
+        badge: 'Auto',
+        url: hlsUrl,
+        audioUrl: '',
+        bytes: 0
+      });
+    }
+
+    return {
+      title: details.title || '',
+      channel: details.author || '',
+      duration: formatDuration(durSec),
+      streams,
+      bestAudio: bestAudio ? { url: bestAudio.url, bytes: audioBytes } : null,
+      hlsUrl
+    };
+  }
+
+  async function resolveGenericWebUrl(url) {
+    const clean = normalizeUrl(url);
+    try {
+      const res = await nativeFetch(clean, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/134.0 Mobile Safari/537.36' }
+      });
+      if (!res || !res.ok || !res.text) return { directUrl: clean, title: '', thumb: '' };
+      const html = res.text;
+      const pickMeta = (prop) => {
+        const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i');
+        const m = html.match(re);
+        return m ? m[1] : '';
+      };
+      const title = pickMeta('og:title') || (html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '').trim();
+      const thumb = pickMeta('og:image') || '';
+      let media = pickMeta('og:video:secure_url') || pickMeta('og:video:url') || pickMeta('og:video');
+      if (!media) {
+        const directMatch = html.match(/https?:\/\/[^"'\\s<>]+\.(?:m3u8|mp4)(?:\?[^"'\\s<>]*)?/i);
+        if (directMatch) media = directMatch[0].replace(/&amp;/g, '&');
+      }
+      return { directUrl: media || clean, title, thumb };
+    } catch (_) {
+      return { directUrl: clean, title: '', thumb: '' };
+    }
+  }
+
+  /* ===================== ACTIONS & SEARCH ================================== */
+
+  async function runQueryOrUrl(override) {
+    const raw = String(override != null ? override : state.query).trim();
+    if (!raw) return;
+
+    if (looksLikeUrl(raw)) {
+      const url = normalizeUrl(raw);
+      const vid = extractVideoId(url);
+      if (vid) {
+        openQualitySheet({
+          id: vid,
+          title: 'Resolving video…',
+          channel: 'YouTube',
+          duration: '',
+          thumb: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+          url
+        });
+        return;
+      }
+      // Generic link: inspect metadata via JS or hand off directly to native AddDownloadSheet
+      state.searching = true;
+      state.error = null;
+      render();
+      const meta = await resolveGenericWebUrl(url);
+      state.searching = false;
+      render();
+      if (window.DownByIt && window.DownByIt.download) {
+        window.DownByIt.download(meta.directUrl || url, meta.title || '', meta.thumb || '', {});
+      }
+      return;
+    }
+
+    state.query = raw;
     state.searching = true;
     state.error = null;
-    state.recents = [q, ...state.recents.filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
-    saveJson(KEYS.QUERY, q);
+    state.recents = [raw, ...state.recents.filter(x => x.toLowerCase() !== raw.toLowerCase())].slice(0, 8);
+    saveJson(KEYS.QUERY, raw);
     saveJson(KEYS.RECENTS, state.recents);
+    syncNav();
     render();
 
     try {
-      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAQ%253D%253D`;
-      let html = '';
-      if (window.DownByIt && window.DownByIt.fetch) {
-        const res = await window.DownByIt.fetch(searchUrl, {
-          headers: {
-            'Accept-Language': 'en-US,en;q=0.9',
-            Cookie: 'CONSENT=YES+cb.20240101-01-p0.en+FX+999'
-          }
-        });
-        if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 0}`);
-        html = res.text || '';
-      } else {
-        const r = await fetch(searchUrl);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        html = await r.text();
-      }
-      const jsonStr = extractYtInitialData(html);
+      const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(raw)}&sp=EgIQAQ%253D%253D`;
+      const res = await nativeFetch(searchUrl, {
+        headers: {
+          'Accept-Language': 'en-US,en;q=0.9',
+          Cookie: 'CONSENT=YES+cb.20240101-01-p0.en+FX+999'
+        }
+      });
+      if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : 0}`);
+      const jsonStr = extractYtInitialData(res.text || '');
       const parsed = jsonStr ? JSON.parse(jsonStr) : null;
       const out = [];
       collectVideos(parsed, out, new Set(), 24);
@@ -213,32 +411,220 @@
     render();
   }
 
-  /* ===================== DOWNLOAD DISPATCH ================================= */
+  async function openQualitySheet(video) {
+    state.sheet = {
+      video: { ...video },
+      loading: true,
+      error: null,
+      mode: 'video',
+      container: 'mp4',
+      streams: [],
+      bestAudio: null,
+      selectedIdx: 0,
+      audioIdx: 0
+    };
+    syncNav();
+    render();
 
-  function inspectAndDownload(url, title, thumb) {
-    const clean = String(url || '').trim();
-    if (!clean) { toast('Enter a link'); return; }
-    if (window.DownByIt && window.DownByIt.download) {
-      window.DownByIt.download(clean, title || '', thumb || '', {});
+    try {
+      const info = await resolveYouTubeStreams(video.id);
+      if (!state.sheet || state.sheet.video.id !== video.id) return;
+      if (info.title) state.sheet.video.title = info.title;
+      if (info.channel) state.sheet.video.channel = info.channel;
+      if (info.duration) state.sheet.video.duration = info.duration;
+      state.sheet.streams = info.streams;
+      state.sheet.bestAudio = info.bestAudio;
+      state.sheet.loading = false;
+      if (!info.streams.length && !info.bestAudio) {
+        state.sheet.error = 'No downloadable streams found';
+      }
+      render();
+    } catch (e) {
+      if (!state.sheet || state.sheet.video.id !== video.id) return;
+      state.sheet.loading = false;
+      state.sheet.error = e.message || 'Could not resolve streams';
+      render();
     }
   }
 
-  function quickGrab(url, title, thumb) {
-    const clean = String(url || '').trim();
-    if (!clean) { toast('Enter a link'); return; }
-    if (window.DownByIt && window.DownByIt.quickDownload) {
-      window.DownByIt.quickDownload(clean, title || '', thumb || '', {});
-    } else if (window.DownByIt && window.DownByIt.download) {
-      window.DownByIt.download(clean, title || '', thumb || '', {});
+  function closeSheet() {
+    state.sheet = null;
+    syncNav();
+    render();
+  }
+
+  function triggerSelectedDownload(openInspectSheet) {
+    const sh = state.sheet;
+    if (!sh) return;
+    const v = sh.video;
+
+    if (openInspectSheet) {
+      const chosen = sh.mode === 'audio' ? sh.bestAudio : sh.streams[sh.selectedIdx];
+      const urlToInspect = (chosen && chosen.url) || v.url;
+      const headers = {};
+      if (sh.mode === 'audio') {
+        const aOpt = AUDIO_OPTIONS[sh.audioIdx] || AUDIO_OPTIONS[0];
+        headers['X-DownByIt-Audio-Only'] = '1';
+        headers['X-DownByIt-Audio-Ext'] = aOpt.ext;
+        headers['X-DownByIt-Quality'] = aOpt.label;
+      } else if (chosen) {
+        headers['X-DownByIt-Container'] = sh.container;
+        headers['X-DownByIt-Quality'] = chosen.label || '';
+        if (chosen.audioUrl) headers['X-DownByIt-Audio-Url'] = chosen.audioUrl;
+      }
+      closeSheet();
+      if (window.DownByIt && window.DownByIt.download) {
+        window.DownByIt.download(urlToInspect, v.title, v.thumb, headers);
+      }
+      return;
     }
+
+    if (sh.mode === 'audio') {
+      const aOpt = AUDIO_OPTIONS[sh.audioIdx] || AUDIO_OPTIONS[0];
+      const targetUrl = (sh.bestAudio && sh.bestAudio.url) || '';
+      if (!targetUrl) { toast('Audio stream unavailable'); return; }
+      closeSheet();
+      window.DownByIt.quickDownload(targetUrl, v.title, v.thumb, {
+        'X-DownByIt-Audio-Only': '1',
+        'X-DownByIt-Audio-Ext': aOpt.ext,
+        'X-DownByIt-Quality': aOpt.label
+      });
+      return;
+    }
+
+    const chosen = sh.streams[sh.selectedIdx];
+    if (!chosen || !chosen.url) { toast('Select a quality'); return; }
+    const headers = {
+      'X-DownByIt-Container': sh.container,
+      'X-DownByIt-Quality': chosen.label
+    };
+    if (chosen.audioUrl) {
+      headers['X-DownByIt-Audio-Url'] = chosen.audioUrl;
+    }
+    closeSheet();
+    window.DownByIt.quickDownload(chosen.url, v.title, v.thumb, headers);
   }
 
   /* ===================== RENDERERS ========================================= */
 
-  function renderSearchPage() {
+  function renderActiveStrip() {
+    const active = (state.downloads || []).filter(d => d.status === 'DOWNLOADING' || d.status === 'QUEUED');
+    if (!active.length) return '';
+    const first = active[0];
+    const pct = Math.max(0, Math.min(100, Math.round(first.progressPercent || 0)));
+    const label = active.length > 1
+      ? `${first.fileName} (+${active.length - 1} more)`
+      : first.fileName;
+    return `
+      <div class="active-pill" data-jump-downloads="1">
+        <span class="active-dot"></span>
+        <span class="active-text">${esc(label)}</span>
+        <span class="active-pct">${pct}%</span>
+      </div>
+    `;
+  }
+
+  function renderSheet() {
+    const sh = state.sheet;
+    if (!sh) return '';
+    const v = sh.video;
+
+    let bodyHtml = '';
+    if (sh.loading) {
+      bodyHtml = `
+        <div class="status-card" style="margin-top:0">
+          <div class="spinner"></div>
+          <div class="status-title">Fetching qualities…</div>
+        </div>
+      `;
+    } else if (sh.error) {
+      bodyHtml = `
+        <div class="status-card" style="margin-top:0; margin-bottom:14px">
+          <div class="status-title">${esc(sh.error)}</div>
+          <p class="status-sub">You can still open this link in Downloader or Private Browser.</p>
+        </div>
+        <button class="btn-primary" style="width:100%" id="jm-sheet-inspect">Open in Downloader</button>
+      `;
+    } else {
+      const segHtml = `
+        <div class="seg-control">
+          <button class="seg-btn ${sh.mode === 'video' ? 'active' : ''}" data-sheet-mode="video">Video</button>
+          <button class="seg-btn ${sh.mode === 'audio' ? 'active' : ''}" data-sheet-mode="audio">Audio</button>
+        </div>
+      `;
+
+      let listHtml = '';
+      if (sh.mode === 'video') {
+        const containerPills = `
+          <div class="fmt-pills">
+            <button class="fmt-pill ${sh.container === 'mp4' ? 'active' : ''}" data-container="mp4">MP4</button>
+            <button class="fmt-pill ${sh.container === 'mkv' ? 'active' : ''}" data-container="mkv">MKV</button>
+          </div>
+        `;
+        listHtml = containerPills + `
+          <div class="quality-list">
+            ${sh.streams.map((s, idx) => `
+              <button class="quality-row ${sh.selectedIdx === idx ? 'selected' : ''}" data-q-idx="${idx}">
+                <div>
+                  <div class="q-main">${esc(s.label)} · ${esc(sh.container.toUpperCase())}</div>
+                  <div class="q-meta">${esc(s.badge)}${s.audioUrl ? ' · Video + Audio' : ''}</div>
+                </div>
+                <div class="q-size">${esc(formatBytes(s.bytes))}</div>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      } else {
+        const baseAudioBytes = sh.bestAudio ? sh.bestAudio.bytes : 0;
+        listHtml = `
+          <div class="quality-list">
+            ${AUDIO_OPTIONS.map((a, idx) => `
+              <button class="quality-row ${sh.audioIdx === idx ? 'selected' : ''}" data-a-idx="${idx}">
+                <div>
+                  <div class="q-main">${esc(a.label)}</div>
+                  <div class="q-meta">${esc(a.sub)}</div>
+                </div>
+                <div class="q-size">${esc(baseAudioBytes ? formatBytes(baseAudioBytes) : a.ext.toUpperCase())}</div>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      }
+
+      bodyHtml = `
+        ${segHtml}
+        ${listHtml}
+        <div class="sheet-actions">
+          <button class="btn-secondary" id="jm-sheet-inspect">Options</button>
+          <button class="btn-primary" id="jm-sheet-download">Download</button>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="sheet-backdrop" id="jm-sheet-backdrop">
+        <div class="sheet-panel">
+          <div class="sheet-handle"></div>
+          <div class="sheet-head">
+            <img class="sheet-thumb" src="${esc(v.thumb)}" alt="" />
+            <div style="min-width:0; flex:1">
+              <h3 class="sheet-title">${esc(v.title)}</h3>
+              <p class="sheet-sub">${esc([v.channel, v.duration].filter(Boolean).join(' · '))}</p>
+            </div>
+          </div>
+          ${bodyHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const root = document.getElementById('app');
+    if (!root) return;
+
     const recentsHtml = !state.results.length && !state.searching && state.recents.length ? `
       <div class="section-head">
-        <span class="section-label">Recent Searches</span>
+        <span class="section-label">Recent</span>
         <button class="section-action" id="jm-clear-recents">Clear</button>
       </div>
       <div class="chip-strip">
@@ -249,178 +635,96 @@
     const discoverHtml = !state.results.length && !state.searching ? `
       <div class="section-head"><span class="section-label">Discover</span></div>
       <div class="chip-strip">
-        ${QUICK_TOPICS.map(t => `<button class="chip accent" data-quick-q="${esc(t)}">${ICONS.search} ${esc(t)}</button>`).join('')}
+        ${QUICK_TOPICS.map(t => `<button class="chip" data-quick-q="${esc(t)}">${esc(t)}</button>`).join('')}
       </div>
     ` : '';
 
-    let resultsHtml = '';
+    let contentHtml = '';
     if (state.searching) {
-      resultsHtml = `<div class="center-box"><div class="spinner"></div><span style="color:var(--text-2);font-size:13px;">Searching videos…</span></div>`;
+      contentHtml = `
+        <div class="status-card">
+          <div class="spinner"></div>
+          <div class="status-title">Searching…</div>
+        </div>
+      `;
     } else if (state.error) {
-      resultsHtml = `<div class="center-box"><span style="color:var(--text-2);font-size:13.5px;">${esc(state.error)}</span></div>`;
+      contentHtml = `
+        <div class="status-card">
+          <div class="status-title">${esc(state.error)}</div>
+        </div>
+      `;
     } else if (state.results.length) {
-      resultsHtml = `
+      contentHtml = `
         <div class="section-head">
-          <span class="section-label">${state.results.length} Videos</span>
+          <span class="section-label">${state.results.length} Results</span>
           <button class="section-action" id="jm-clear-results">Clear</button>
         </div>
-        <div class="video-list">
-          ${state.results.map((v, idx) => `
-            <div class="video-card" data-pick-video="${idx}">
+        <div class="result-list">
+          ${state.results.map((v, i) => `
+            <div class="video-card" data-open-video="${i}">
               <div class="thumb-wrap">
                 <img class="thumb-img" src="${esc(v.thumb)}" loading="lazy" alt="" />
                 ${v.duration ? `<span class="dur-badge">${esc(v.duration)}</span>` : ''}
               </div>
               <div class="video-meta">
-                <div class="video-title">${esc(v.title)}</div>
-                <div class="video-sub">${esc(v.channel)}${v.views ? ` · ${esc(v.views)}` : ''}</div>
+                <p class="video-title">${esc(v.title)}</p>
+                <p class="video-sub">${esc([v.channel, v.views].filter(Boolean).join(' · '))}</p>
               </div>
-              <button class="btn-round" data-quick-video="${idx}" aria-label="Quick Download">${ICONS.bolt}</button>
+              <button class="dl-circle" data-open-video="${i}" aria-label="Download">
+                ${ICONS.download}
+              </button>
             </div>
           `).join('')}
         </div>
       `;
+    } else {
+      contentHtml = recentsHtml + discoverHtml;
     }
 
-    return `
-      <header class="page-header">
-        <h1 class="page-title">Search</h1>
-        <span class="header-badge">Media Hub</span>
-      </header>
+    root.innerHTML = `
+      <div class="top-header">
+        <h1 class="large-title">Search</h1>
+        <button class="icon-pill-btn" id="jm-paste-link">${ICONS.paste}<span>Paste Link</span></button>
+      </div>
+      <div id="jm-active-slot">${renderActiveStrip()}</div>
       <div class="search-row">
         <div class="search-box">
           ${ICONS.search}
-          <input id="jm-search-input" class="search-input" type="search" placeholder="Search online videos…" value="${esc(state.query)}" />
-          ${state.query || state.results.length ? `<button class="icon-clear" id="jm-search-clear" aria-label="Clear">×</button>` : ''}
+          <input id="jm-q-input" class="search-input" type="search" enterkeyhint="search"
+            placeholder="Search videos or paste link" value="${esc(state.query)}" />
+          ${(state.query || state.results.length) ? '<button class="clear-x" id="jm-search-clear" aria-label="Clear">×</button>' : ''}
         </div>
-        <button class="btn-go" id="jm-search-go" aria-label="Search">${ICONS.arrow}</button>
+        <button class="go-btn" id="jm-search-go">Go</button>
       </div>
-      ${recentsHtml}
-      ${discoverHtml}
-      ${resultsHtml}
+      ${contentHtml}
+      ${renderSheet()}
     `;
-  }
 
-  function renderActiveDownloadsStrip() {
-    const active = (state.downloads || []).filter(d => d.status === 'DOWNLOADING' || d.status === 'QUEUED' || d.status === 'ANALYZING' || d.status === 'MERGING');
-    if (!active.length) return '';
-    return `
-      <div class="card">
-        <div class="section-head">
-          <span class="section-label">Active Downloads (${active.length})</span>
-          <button class="section-action" id="jm-open-dl-tab">View All</button>
-        </div>
-        ${active.slice(0, 3).map(d => {
-          const pct = Math.max(0, Math.min(100, Math.round(Number(d.progressPercent) || 0)));
-          const spd = formatSpeed(d.speedBytesPerSec);
-          return `
-            <div class="dl-row" data-jump-downloads="1">
-              <div class="dl-info">
-                <div class="dl-name">${esc(d.title || d.fileName)}</div>
-                <div class="dl-stats">${pct}%${spd ? ` · ↓ ${spd}` : ` · ${esc(d.status)}`}</div>
-                <div class="dl-bar"><div class="dl-fill" style="width:${pct}%"></div></div>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  function renderGrabPage() {
-    return `
-      <header class="page-header">
-        <h1 class="page-title">Web Grab</h1>
-        <span class="header-badge">Universal</span>
-      </header>
-
-      <div class="card">
-        <div class="section-head"><span class="section-label">Smart Link Inspector</span></div>
-        <div class="search-box">
-          <input id="jm-grab-input" class="search-input" type="url" placeholder="Paste any video or stream link…" value="${esc(state.grabUrl)}" />
-          ${state.grabUrl ? `<button class="icon-clear" id="jm-grab-clear">×</button>` : `<button class="icon-clear" id="jm-grab-paste" title="Paste">${ICONS.paste}</button>`}
-        </div>
-        <div style="display:flex;gap:8px;">
-          <button class="btn btn-primary" style="flex:1;" id="jm-grab-inspect">${ICONS.download} Options & Quality</button>
-          <button class="btn btn-glass" id="jm-grab-fast">${ICONS.bolt} Fast</button>
-        </div>
-      </div>
-
-      <div id="jm-active-slot">${renderActiveDownloadsStrip()}</div>
-
-      <div class="card">
-        <div class="section-head">
-          <span class="section-label">Batch Links (1 per line)</span>
-          <button class="section-action" id="jm-batch-clear">Clear</button>
-        </div>
-        <textarea id="jm-batch-input" class="batch-area" placeholder="https://...\nhttps://...">${esc(state.batchText)}</textarea>
-        <button class="btn btn-primary" id="jm-batch-queue">${ICONS.download} Queue All Links</button>
-      </div>
-
-      <div class="section-head"><span class="section-label">Supported Extraction & Share Sheet</span></div>
-      <div class="plat-grid">
-        ${PLATFORMS.map(p => `
-          <div class="plat-item">
-            <div class="plat-name">${esc(p.name)}</div>
-            <div class="plat-desc">${esc(p.desc)}</div>
-          </div>
-        `).join('')}
-      </div>
-    `;
-  }
-
-  function render() {
-    const root = document.getElementById('app');
-    if (!root) return;
-    if (state.route.startsWith('#/grab')) root.innerHTML = renderGrabPage();
-    else root.innerHTML = renderSearchPage();
-    syncNav();
-
-    const searchInp = document.getElementById('jm-search-input');
-    if (searchInp) {
-      searchInp.addEventListener('input', (e) => { state.query = e.target.value; });
-      searchInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') runVideoSearch(); });
-    }
-    const grabInp = document.getElementById('jm-grab-input');
-    if (grabInp) {
-      grabInp.addEventListener('input', (e) => { state.grabUrl = e.target.value; });
-      grabInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inspectAndDownload(state.grabUrl); });
-    }
-    const batchInp = document.getElementById('jm-batch-input');
-    if (batchInp) {
-      batchInp.addEventListener('input', (e) => { state.batchText = e.target.value; });
+    const input = document.getElementById('jm-q-input');
+    if (input) {
+      input.addEventListener('input', (e) => { state.query = e.target.value; });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); input.blur(); runQueryOrUrl(); }
+      });
     }
   }
 
-  /* ===================== NATIVE NAVIGATION & EVENTS ======================== */
+  /* ===================== HOST LIFECYCLE & EVENTS =========================== */
 
   window.__downByItNavigate = (route) => {
-    const clean = route && route.startsWith('#') ? route : `#${route || '/search'}`;
-    if (state.route !== clean) {
-      state.route = clean;
-      window.history.replaceState(null, '', clean);
-      render();
-    }
+    state.route = route || '#/search';
+    syncNav();
+    render();
   };
 
-  window.__downByItReselect = (route) => {
-    if (route && state.route !== route) {
-      state.route = route;
-      render();
-      return;
-    }
+  window.__downByItReselect = () => {
+    if (state.sheet) { closeSheet(); return; }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   window.__downByItBack = () => {
-    if (state.route.startsWith('#/search') && (state.query || state.results.length)) {
-      clearSearch();
-      return;
-    }
-    if (state.route.startsWith('#/grab')) {
-      state.route = '#/search';
-      render();
-    }
+    if (state.sheet) { closeSheet(); return; }
+    if (state.query || state.results.length) { clearSearch(); }
   };
 
   window.__downByItDownloadsUpdated = (list) => {
@@ -430,67 +734,77 @@
     state.downloads = arr;
     state.downloadsSig = sig;
     const slot = document.getElementById('jm-active-slot');
-    if (slot) slot.innerHTML = renderActiveDownloadsStrip();
+    if (slot) slot.innerHTML = renderActiveStrip();
   };
 
   document.addEventListener('click', async (e) => {
-    const el = e.target.closest('button, [data-pick-video], [data-jump-downloads]');
+    if (e.target && e.target.id === 'jm-sheet-backdrop') {
+      closeSheet();
+      return;
+    }
+
+    const el = e.target.closest('button, [data-open-video], [data-jump-downloads]');
     if (!el) return;
 
-    if (el.id === 'jm-search-go') { runVideoSearch(); return; }
+    if (el.id === 'jm-search-go') { runQueryOrUrl(); return; }
     if (el.id === 'jm-search-clear' || el.id === 'jm-clear-results') { clearSearch(); return; }
     if (el.id === 'jm-clear-recents') { state.recents = []; saveJson(KEYS.RECENTS, []); render(); return; }
-    if (el.dataset.quickQ) { runVideoSearch(el.dataset.quickQ); return; }
-
-    if (el.dataset.quickVideo != null) {
-      e.stopPropagation();
-      const v = state.results[Number(el.dataset.quickVideo)];
-      if (v) quickGrab(v.url, v.title, v.thumb);
-      return;
-    }
-    if (el.dataset.pickVideo != null) {
-      const v = state.results[Number(el.dataset.pickVideo)];
-      if (v) inspectAndDownload(v.url, v.title, v.thumb);
-      return;
-    }
-
-    if (el.id === 'jm-grab-clear') { state.grabUrl = ''; render(); return; }
-    if (el.id === 'jm-grab-paste') {
+    if (el.id === 'jm-paste-link') {
       try {
-        const txt = await navigator.clipboard.readText();
-        if (txt) { state.grabUrl = txt.trim(); render(); }
-      } catch (_) { toast('Tap field and paste'); }
+        const clip = await navigator.clipboard.readText();
+        if (clip && clip.trim()) {
+          state.query = clip.trim();
+          runQueryOrUrl(state.query);
+        } else {
+          toast('Clipboard empty');
+        }
+      } catch (_) {
+        toast('Paste link in search box');
+      }
       return;
     }
-    if (el.id === 'jm-grab-inspect') { inspectAndDownload(state.grabUrl); return; }
-    if (el.id === 'jm-grab-fast') { quickGrab(state.grabUrl); return; }
+    if (el.dataset.quickQ) { runQueryOrUrl(el.dataset.quickQ); return; }
+    if (el.dataset.openVideo != null) {
+      e.stopPropagation();
+      const v = state.results[Number(el.dataset.openVideo)];
+      if (v) openQualitySheet(v);
+      return;
+    }
 
-    if (el.id === 'jm-batch-clear') { state.batchText = ''; render(); return; }
-    if (el.id === 'jm-batch-queue') {
-      const urls = state.batchText.split(/\r?\n/).map(s => s.trim()).filter(s => /^https?:\/\//i.test(s));
-      if (!urls.length) { toast('Paste valid https:// links'); return; }
-      urls.forEach(u => quickGrab(u));
-      state.batchText = '';
+    if (el.dataset.sheetMode && state.sheet) {
+      state.sheet.mode = el.dataset.sheetMode;
       render();
-      toast(`Queued ${urls.length} links`);
       return;
     }
-
-    if (el.id === 'jm-open-dl-tab' || el.dataset.jumpDownloads) {
+    if (el.dataset.container && state.sheet) {
+      state.sheet.container = el.dataset.container;
+      render();
+      return;
+    }
+    if (el.dataset.qIdx != null && state.sheet) {
+      state.sheet.selectedIdx = Number(el.dataset.qIdx);
+      render();
+      return;
+    }
+    if (el.dataset.aIdx != null && state.sheet) {
+      state.sheet.audioIdx = Number(el.dataset.aIdx);
+      render();
+      return;
+    }
+    if (el.id === 'jm-sheet-inspect') { triggerSelectedDownload(true); return; }
+    if (el.id === 'jm-sheet-download') { triggerSelectedDownload(false); return; }
+    if (el.dataset.jumpDownloads) {
       if (window.DownByIt && window.DownByIt.openNativeTab) window.DownByIt.openNativeTab('downloads');
     }
   });
 
   function boot() {
     if (window.DownByIt && window.DownByIt.getDownloads) state.downloads = window.DownByIt.getDownloads();
+    syncNav();
     render();
   }
 
-  window.addEventListener('downbyit-ready', () => {
-    if (window.DownByIt && window.DownByIt.getDownloads) state.downloads = window.DownByIt.getDownloads();
-    render();
-  });
-
+  window.addEventListener('downbyit-ready', boot);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();

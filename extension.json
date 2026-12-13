@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "jubilant-memory",
-  "name": "Media Hub",
-  "version": "1.0.0",
+  "name": "Media Search & Stream",
+  "version": "1.1.0",
   "author": "Yuiitsre",
-  "description": "Fast online video search, universal platform link grabber, batch URL queue, and instant quality downloader add-on for DownByIt.",
+  "description": "Restores inline online video search, stream format/audio quality selection, and multi-platform link extraction.",
   "icon": "icon.png",
   "entry": "index.html",
   "files": [
@@ -19,32 +19,25 @@
   "theme": {
     "isDark": true,
     "background": "#000000",
-    "surface": "#0C0C0E",
+    "surface": "#121214",
     "surfaceSecondary": "#1C1C1E",
     "accent": "#0A84FF",
     "labelPrimary": "#FFFFFF",
-    "labelSecondary": "#9E9EAA"
+    "labelSecondary": "#98989F"
   },
   "navigation": [
+    {
+      "id": "downloads",
+      "label": "Downloads",
+      "icon": "download",
+      "kind": "native_downloads"
+    },
     {
       "id": "search",
       "label": "Search",
       "icon": "search",
       "kind": "extension_view",
       "route": "#/search"
-    },
-    {
-      "id": "grab",
-      "label": "Web Grab",
-      "icon": "explore",
-      "kind": "extension_view",
-      "route": "#/grab"
-    },
-    {
-      "id": "downloads",
-      "label": "Downloads",
-      "icon": "download",
-      "kind": "native_downloads"
     },
     {
       "id": "files",
