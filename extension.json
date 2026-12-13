@@ -2,14 +2,15 @@
   "schemaVersion": 1,
   "id": "jubilant-memory",
   "name": "Media Search & Stream",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "Yuiitsre",
-  "description": "Universal video search, Shorts/Reels vertical previews, YouTube & multi-platform stream extractor, and embedded player grabber.",
+  "description": "500+ video site extractors, YouTube Search, Instagram Reels/Shorts vertical previews, and embedded player catcher.",
   "icon": "icon.png",
   "entry": "index.html",
   "files": [
     "index.html",
     "styles.css",
+    "sites.js",
     "app.js",
     "icon.png",
     "icon.svg"
