@@ -392,6 +392,7 @@
 
     return {
       platform: isShortUrl ? 'YouTube Shorts' : 'YouTube',
+      singleSource: Boolean(isShortUrl),
       isVertical: Boolean(isShortUrl),
       title: title || 'YouTube Video',
       channel: channel || 'YouTube',
@@ -624,8 +625,10 @@
       } catch (_) {}
     }
     const rxUrl = target.replace(/\/\/(?:www\.|old\.|new\.)?reddit\.com/i, '//rxddit.com');
-    const sniff = await nativeSniff(rxUrl !== target ? rxUrl : target, { waitMs: 7000, userAgent: MOBILE_UA });
-    return normalizeSniffResult(sniff, 'Reddit Video', 'Reddit', false);
+    const sniff = await nativeSniff(rxUrl !== target ? rxUrl : target, { waitMs: 4800, userAgent: MOBILE_UA });
+    const parsed = normalizeSniffResult(sniff, 'Reddit Video', 'Reddit', false);
+    parsed.singleSource = true;
+    return parsed;
   }
 
   async function resolveInstagram(url) {
@@ -635,7 +638,6 @@
     const shortcode = codeMatch ? codeMatch[1] : null;
     const pathKind = kindMatch ? (kindMatch[1].toLowerCase() === 'reels' ? 'reel' : kindMatch[1].toLowerCase()) : 'reel';
 
-    // 1. Parallel oEmbed preview fetch (returns vertical 9:16 thumbnail + caption + author reliably)
     let oeTitle = '';
     let oeAuthor = 'Instagram';
     let oeThumb = '';
@@ -653,7 +655,6 @@
       } catch (_) {}
     })();
 
-    // 2. Fast CDN resolver via bot-friendly Instagram embed mirror (returns 302 to direct scontent CDN MP4)
     const mirrorPromise = (async () => {
       if (!shortcode) return null;
       const mirrorCandidates = [
@@ -684,6 +685,7 @@
       const cleanTitle = oeTitle ? oeTitle.replace(/\s+/g, ' ').trim().slice(0, 120) : `Instagram ${pathKind === 'reel' ? 'Reel' : 'Video'}`;
       return {
         platform: 'Instagram Reels',
+        singleSource: true,
         isVertical: pathKind === 'reel' || true,
         title: cleanTitle,
         channel: oeAuthor,
@@ -692,8 +694,8 @@
         streams: [{
           height: 1080,
           fps: 30,
-          label: 'Original HD · MP4',
-          badge: pathKind === 'reel' ? 'Reels' : 'HD',
+          label: 'Original Quality · MP4',
+          badge: pathKind === 'reel' ? 'Reels Original' : 'Direct HD',
           url: directVid.url,
           audioUrl: '',
           bytes: directVid.bytes,
@@ -704,7 +706,6 @@
       };
     }
 
-    // 3. Fallback: Instagram embed/captioned HTML parse + Chromium WebView stream sniffer
     if (shortcode) {
       try {
         const res = await nativeFetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, { headers: { 'User-Agent': MOBILE_UA } });
@@ -715,12 +716,13 @@
             const imgMatch = res.text.match(/class="EmbeddedMediaImage"[^>]+src="([^"]+)"/i) || res.text.match(/"display_url":"([^"]+)"/);
             return {
               platform: 'Instagram Reels',
+              singleSource: true,
               isVertical: true,
               title: oeTitle || 'Instagram Reel',
               channel: oeAuthor,
               duration: '',
               poster: oeThumb || (imgMatch ? decodeEntities(imgMatch[1]) : ''),
-              streams: [{ height: 1080, fps: 30, label: 'Original HD · MP4', badge: 'Reels', url: vidUrl, audioUrl: '', bytes: 0, headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://www.instagram.com/' } }],
+              streams: [{ height: 1080, fps: 30, label: 'Original Quality · MP4', badge: 'Reels Original', url: vidUrl, audioUrl: '', bytes: 0, headers: { 'User-Agent': MOBILE_UA, 'Referer': 'https://www.instagram.com/' } }],
               bestAudio: { url: vidUrl, bytes: 0, headers: { 'User-Agent': MOBILE_UA } },
               previewUrl: vidUrl
             };
@@ -729,10 +731,12 @@
       } catch (_) {}
     }
 
-    const sniff = await nativeSniff(url, { waitMs: 8000, userAgent: MOBILE_UA });
+    const sniff = await nativeSniff(url, { waitMs: 5200, userAgent: MOBILE_UA });
     if (!sniff.poster && oeThumb) sniff.poster = oeThumb;
     if ((!sniff.title || /instagram/i.test(sniff.title)) && oeTitle) sniff.title = oeTitle;
-    return normalizeSniffResult(sniff, oeTitle || 'Instagram Reel', 'Instagram Reels', true);
+    const parsed = normalizeSniffResult(sniff, oeTitle || 'Instagram Reel', 'Instagram Reels', true);
+    parsed.singleSource = true;
+    return parsed;
   }
 
   async function resolvePinterest(url) {
@@ -1214,13 +1218,13 @@
     }
 
     // Step 2: Live Chromium WebView interceptor + recursive embedded <iframe> catcher (2 hops)
-    const sniff = await nativeSniff(url, { waitMs: 8500, userAgent: MOBILE_UA });
+    const sniff = await nativeSniff(url, { waitMs: 4800, userAgent: MOBILE_UA });
     const parsed = normalizeSniffResult(sniff, title || `${hostLabel} Video`, hostLabel, isVertical);
     if (parsed.streams.length) return parsed;
 
     if (Array.isArray(sniff.iframes) && sniff.iframes.length) {
       for (const iframeUrl of sniff.iframes.filter(u => !/recaptcha|ads|doubleclick|googlesyndication/i.test(u)).slice(0, 2)) {
-        const inner = await nativeSniff(iframeUrl, { waitMs: 7500, userAgent: MOBILE_UA, referer: url });
+        const inner = await nativeSniff(iframeUrl, { waitMs: 4500, userAgent: MOBILE_UA, referer: url });
         const innerParsed = normalizeSniffResult(inner, parsed.title || title || `${hostLabel} Video`, hostLabel, isVertical);
         if (!innerParsed.poster && (parsed.poster || poster)) innerParsed.poster = parsed.poster || poster;
         if (innerParsed.streams.length) return innerParsed;
@@ -1229,24 +1233,109 @@
     return parsed;
   }
 
+  async function resolveWithCompanionPlugin(url, siteProfile) {
+    if (!(window.DownByIt && window.DownByIt.engine && window.DownByIt.engine.isAvailable())) return null;
+    try {
+      const res = await window.DownByIt.engine.inspect(url);
+      if (!res || !res.ok || !Array.isArray(res.formats) || !res.formats.length) return null;
+      const streams = [];
+      const byH = new Map();
+      const audioOnlyFmts = [];
+      for (const f of res.formats) {
+        if (f.vcodec === 'none' && f.acodec !== 'none') {
+          audioOnlyFmts.push(f);
+          continue;
+        }
+        if (!f.vcodec || f.vcodec === 'none') continue;
+        const h = Number(f.height || 0) || 720;
+        const prev = byH.get(h);
+        const score = (f.ext === 'mp4' ? 5000 : 0) + (f.acodec && f.acodec !== 'none' ? 2000 : 0) + (f.tbr || 0);
+        if (!prev || score > prev._score) {
+          const directMuxed = f.acodec && f.acodec !== 'none';
+          byH.set(h, {
+            height: h,
+            fps: Number(f.fps || 30),
+            label: `${h}p${(f.fps || 0) >= 50 ? f.fps : ''} · MP4`,
+            badge: h >= 2160 ? '4K' : (h >= 1440 ? '2K' : (h >= 1080 ? 'Full HD' : (h >= 720 ? 'HD' : 'SD'))),
+            url: directMuxed ? f.url : url,
+            audioUrl: '',
+            bytes: Number(f.fileSize || 0),
+            headers: directMuxed ? {} : { 'X-DownByIt-Use-Plugin': '1', 'X-DownByIt-Format': String(f.formatId || '') },
+            _score: score
+          });
+        }
+      }
+      const list = Array.from(byH.values()).sort((a, b) => b.height - a.height);
+      if (!list.length && res.formats[0]?.url) {
+        list.push({
+          height: 1080, fps: 30, label: 'Original Quality · MP4', badge: 'yt-dlp',
+          url: res.formats[0].url, audioUrl: '', bytes: Number(res.formats[0].fileSize || 0),
+          headers: { 'X-DownByIt-Use-Plugin': '1' }
+        });
+      }
+      const isSingleMode = Boolean(siteProfile && (siteProfile.extractor === 'instagram' || siteProfile.extractor === 'tiktok' || siteProfile.extractor === 'reddit' || siteProfile.extractor === 'pinterest' || /\/shorts\//i.test(url)));
+      const bestAud = audioOnlyFmts.sort((a, b) => (b.abr || 0) - (a.abr || 0))[0];
+      return {
+        platform: siteProfile?.name || res.extractor || 'Media Engine',
+        singleSource: isSingleMode || list.length <= 1,
+        isVertical: Boolean(siteProfile?.vertical || /\/shorts\//i.test(url)),
+        title: res.title || siteProfile?.name || 'Video',
+        channel: res.uploader || siteProfile?.name || '',
+        duration: formatDuration(res.durationSeconds || 0),
+        poster: res.thumbnail || '',
+        streams: isSingleMode && list.length > 1 ? [list[0]] : list,
+        bestAudio: { url: bestAud ? bestAud.url : url, bytes: Number(bestAud?.fileSize || 0), headers: { 'X-DownByIt-Use-Plugin': '1' } },
+        previewUrl: list.find(s => !String(s.url).includes('.m3u8') && String(s.url) !== url)?.url || ''
+      };
+    } catch (_) { return null; }
+  }
+
   async function resolveAnyUrlUnified(rawUrl) {
     const clean = normalizeUrl(rawUrl);
     const ytId = extractYouTubeId(clean);
-    if (ytId) {
-      return await resolveYouTubeMetadataFast(ytId, /\/shorts\//i.test(clean));
-    }
     const profile = typeof window.lookupSiteProfile === 'function' ? window.lookupSiteProfile(clean) : null;
     const ext = profile ? profile.extractor : '';
 
-    if (ext === 'reddit' || /reddit\.com|redd\.it|v\.redd\.it|rxddit\.com/i.test(clean)) return await resolveReddit(clean);
-    if (ext === 'instagram' || /instagram\.com|instagr\.am/i.test(clean)) return await resolveInstagram(clean);
-    if (ext === 'pinterest' || /pinterest\.|pin\.it/i.test(clean)) return await resolvePinterest(clean);
-    if (ext === 'tiktok' || /tiktok\.com/i.test(clean)) return await resolveTikTok(clean);
-    if (ext === 'xtwitter' || /(?:x|twitter|fxtwitter|vxtwitter)\.com/i.test(clean)) return await resolveXTwitter(clean);
-    if (ext === 'vimeo' || /vimeo\.com/i.test(clean)) return await resolveVimeo(clean);
-    if (ext === 'dailymotion' || /dailymotion\.com|dai\.ly/i.test(clean)) return await resolveDailymotion(clean);
-    if (ext === 'streamable' || /streamable\.com/i.test(clean)) return await resolveStreamable(clean);
-    if (ext === 'redgifs' || /redgifs\.com/i.test(clean)) return await resolveRedgifs(clean);
+    // Fast path for native direct API sites first; fall back seamlessly to installed Companion yt-dlp plugin!
+    try {
+      if (ytId) {
+        const fastYt = await resolveYouTubeMetadataFast(ytId, /\/shorts\//i.test(clean));
+        if (fastYt && fastYt.streams.length) return fastYt;
+      }
+      if (ext === 'instagram' || /instagram\.com|instagr\.am/i.test(clean)) {
+        const ig = await resolveInstagram(clean);
+        if (ig && ig.streams.length) return ig;
+      } else if (ext === 'tiktok' || /tiktok\.com/i.test(clean)) {
+        const tt = await resolveTikTok(clean);
+        if (tt && tt.streams.length) { tt.singleSource = true; return tt; }
+      } else if (ext === 'reddit' || /reddit\.com|redd\.it|v\.redd\.it|rxddit\.com/i.test(clean)) {
+        const rd = await resolveReddit(clean);
+        if (rd && rd.streams.length) { rd.singleSource = true; rd.streams = [rd.streams[0]]; return rd; }
+      } else if (ext === 'pinterest' || /pinterest\.|pin\.it/i.test(clean)) {
+        const pn = await resolvePinterest(clean);
+        if (pn && pn.streams.length) { pn.singleSource = true; pn.streams = [pn.streams[0]]; return pn; }
+      } else if (ext === 'xtwitter' || /(?:x|twitter|fxtwitter|vxtwitter)\.com/i.test(clean)) {
+        const xw = await resolveXTwitter(clean);
+        if (xw && xw.streams.length) return xw;
+      } else if (ext === 'vimeo' || /vimeo\.com/i.test(clean)) {
+        const vm = await resolveVimeo(clean);
+        if (vm && vm.streams.length) return vm;
+      } else if (ext === 'dailymotion' || /dailymotion\.com|dai\.ly/i.test(clean)) {
+        const dm = await resolveDailymotion(clean);
+        if (dm && dm.streams.length) return dm;
+      } else if (ext === 'streamable' || /streamable\.com/i.test(clean)) {
+        const sm = await resolveStreamable(clean);
+        if (sm && sm.streams.length) { sm.singleSource = true; return sm; }
+      } else if (ext === 'redgifs' || /redgifs\.com/i.test(clean)) {
+        const rg = await resolveRedgifs(clean);
+        if (rg && rg.streams.length) { rg.singleSource = true; return rg; }
+      }
+    } catch (_) {}
+
+    // Try installed external yt-dlp + FFmpeg plugin if available for tricky/18+/unsupported sites!
+    const pluginRes = await resolveWithCompanionPlugin(clean, profile);
+    if (pluginRes) return pluginRes;
+
     if (ext === 'adult' || profile?.cat === 'adult' || /pornhub|xhamster|xvideos|xnxx|spankbang|redtube|youporn/i.test(clean)) {
       return await resolveAdultOrBlockedSite(clean, profile?.name || 'Video Stream');
     }
@@ -1357,11 +1446,12 @@
       if (info.poster) state.sheet.video.thumb = info.poster;
       state.sheet.video.isVertical = Boolean(info.isVertical);
       state.sheet.streams = info.streams || [];
+      state.sheet.singleSource = Boolean(info.singleSource);
       state.sheet.bestAudio = info.bestAudio || null;
       state.sheet.previewUrl = info.previewUrl || '';
       state.sheet.loading = false;
       if (!state.sheet.streams.length && !state.sheet.bestAudio) {
-        state.sheet.error = 'No direct video stream found on this page';
+        state.sheet.error = 'No direct video stream found';
       }
       render();
     } catch (e) {
@@ -1465,15 +1555,18 @@
         </div>
       `;
     } else if (sh.error) {
+      const deps = window.DownByIt && window.DownByIt.runtime ? window.DownByIt.runtime.getDependencies() : [];
+      const missingEngine = deps.find(d => !d.installed);
       scrollHtml = `
         <div class="status-card" style="margin-top:0; margin-bottom:14px">
           <div class="status-title">${esc(sh.error)}</div>
-          <p class="status-sub">You can still open the link directly in Downloader options.</p>
+          <p class="status-sub">${missingEngine ? 'Install the optional yt-dlp + FFmpeg engine for login/protected links.' : 'Try retrying or verify the post is public.'}</p>
         </div>
       `;
       footerHtml = `
-        <div class="sheet-actions" style="grid-template-columns: 1fr">
-          <button class="btn-primary" id="jm-sheet-inspect">Open in Downloader</button>
+        <div class="sheet-actions" style="${missingEngine ? '' : 'grid-template-columns: 1fr'}">
+          ${missingEngine ? `<button class="btn-secondary" id="jm-install-engine" data-dep-id="${esc(missingEngine.id)}">Get Engine</button>` : ''}
+          <button class="btn-primary" id="jm-retry-extract">Retry</button>
         </div>
       `;
     } else {
@@ -1498,19 +1591,34 @@
             <button class="fmt-pill ${sh.container === 'mkv' ? 'active' : ''}" data-container="mkv">MKV</button>
           </div>
         `;
-        listHtml = containerPills + `
-          <div class="quality-list">
-            ${sh.streams.map((s, idx) => `
-              <button class="quality-row ${sh.selectedIdx === idx ? 'selected' : ''}" data-q-idx="${idx}">
+        if (sh.singleSource && sh.streams.length === 1) {
+          const s = sh.streams[0];
+          listHtml = containerPills + `
+            <div class="quality-list">
+              <div class="quality-row selected">
                 <div>
-                  <div class="q-main">${esc(s.label)} · ${esc(sh.container.toUpperCase())}</div>
+                  <div class="q-main">${esc(s.label)}</div>
                   <div class="q-meta">${esc(s.badge)}${s.audioUrl || s.ytWatchId ? ' · Video + Audio' : ''}</div>
                 </div>
                 <div class="q-size">${esc(formatBytes(s.bytes))}</div>
-              </button>
-            `).join('')}
-          </div>
-        `;
+              </div>
+            </div>
+          `;
+        } else {
+          listHtml = containerPills + `
+            <div class="quality-list">
+              ${sh.streams.map((s, idx) => `
+                <button class="quality-row ${sh.selectedIdx === idx ? 'selected' : ''}" data-q-idx="${idx}">
+                  <div>
+                    <div class="q-main">${esc(s.label)} · ${esc(sh.container.toUpperCase())}</div>
+                    <div class="q-meta">${esc(s.badge)}${s.audioUrl || s.ytWatchId ? ' · Video + Audio' : ''}</div>
+                  </div>
+                  <div class="q-size">${esc(formatBytes(s.bytes))}</div>
+                </button>
+              `).join('')}
+            </div>
+          `;
+        }
       } else {
         const baseAudioBytes = sh.bestAudio ? sh.bestAudio.bytes : 0;
         listHtml = `
@@ -1640,10 +1748,13 @@
     ` : '';
 
     const totalSites = Array.isArray(window.DOWNBYIT_VIDEO_SITES) ? window.DOWNBYIT_VIDEO_SITES.length : 0;
+    const runtimeDeps = window.DownByIt && window.DownByIt.runtime ? window.DownByIt.runtime.getDependencies() : [];
+    const missingDep = runtimeDeps.find(d => !d.installed);
     const discoverHtml = !state.results.length && !state.searching ? `
       <div class="section-head"><span class="section-label">Discover</span></div>
       <div class="chip-strip">
         ${totalSites ? `<button class="chip accent-chip" id="jm-open-sites">${totalSites}+ Platforms</button>` : ''}
+        ${missingDep ? `<button class="chip accent-chip" id="jm-install-engine" data-dep-id="${esc(missingDep.id)}">Get yt-dlp + FFmpeg</button>` : ''}
         ${QUICK_TOPICS.map(t => `<button class="chip" data-quick-q="${esc(t)}">${esc(t)}</button>`).join('')}
       </div>
     ` : '';
@@ -1862,6 +1973,19 @@
     if (el.dataset.aIdx != null && state.sheet) {
       state.sheet.audioIdx = Number(el.dataset.aIdx);
       render();
+      return;
+    }
+    if (el.id === 'jm-retry-extract' && state.sheet) {
+      openQualitySheetForUrl(state.sheet.video.url, state.sheet.video);
+      return;
+    }
+    if (el.id === 'jm-install-engine') {
+      const depId = el.dataset.depId || 'ytdlp-ffmpeg-engine';
+      if (window.DownByIt && window.DownByIt.runtime) {
+        window.DownByIt.runtime.installDependency(depId);
+        toast('Downloading engine in Settings > Extensions…');
+        if (window.DownByIt.openSettings) window.DownByIt.openSettings();
+      }
       return;
     }
     if (el.id === 'jm-sheet-inspect') { triggerSelectedDownload(true); return; }
