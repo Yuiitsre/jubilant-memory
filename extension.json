@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "jubilant-memory",
   "name": "Media Search & Stream",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "author": "Yuiitsre",
-  "description": "Site-tailored 550+ video downloader, YouTube Search, Reels/Shorts 1-tap direct extractor, and online yt-dlp + FFmpeg runtime support.",
+  "description": "Site-tailored 550+ video downloader, YouTube Search, Reels/Shorts 1-tap direct extractor, and fast WebView stream sniffer.",
   "icon": "icon.png",
   "entry": "index.html",
   "files": [
@@ -23,18 +23,6 @@
     "dockPlacement": "bottom",
     "hideTopBarBadges": false
   },
-  "runtimeDependencies": [
-    {
-      "id": "ytdlp-ffmpeg-engine",
-      "name": "Universal Engine (yt-dlp + FFmpeg)",
-      "packageName": "com.ilovehuman.downbyit.engine",
-      "version": "1.0.0",
-      "downloadUrl": "https://github.com/Yuiitsre/jubilant-memory/releases/download/engine-v1.0.0/downbyit-engine.apk",
-      "serviceAction": "com.ilovehuman.downbyit.ACTION_MEDIA_ENGINE",
-      "sizeHint": "~111 MB",
-      "optional": true
-    }
-  ],
   "theme": {
     "isDark": true,
     "background": "#000000",

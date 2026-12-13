@@ -1233,70 +1233,13 @@
     return parsed;
   }
 
-  async function resolveWithCompanionPlugin(url, siteProfile) {
-    if (!(window.DownByIt && window.DownByIt.engine && window.DownByIt.engine.isAvailable())) return null;
-    try {
-      const res = await window.DownByIt.engine.inspect(url);
-      if (!res || !res.ok || !Array.isArray(res.formats) || !res.formats.length) return null;
-      const streams = [];
-      const byH = new Map();
-      const audioOnlyFmts = [];
-      for (const f of res.formats) {
-        if (f.vcodec === 'none' && f.acodec !== 'none') {
-          audioOnlyFmts.push(f);
-          continue;
-        }
-        if (!f.vcodec || f.vcodec === 'none') continue;
-        const h = Number(f.height || 0) || 720;
-        const prev = byH.get(h);
-        const score = (f.ext === 'mp4' ? 5000 : 0) + (f.acodec && f.acodec !== 'none' ? 2000 : 0) + (f.tbr || 0);
-        if (!prev || score > prev._score) {
-          const directMuxed = f.acodec && f.acodec !== 'none';
-          byH.set(h, {
-            height: h,
-            fps: Number(f.fps || 30),
-            label: `${h}p${(f.fps || 0) >= 50 ? f.fps : ''} · MP4`,
-            badge: h >= 2160 ? '4K' : (h >= 1440 ? '2K' : (h >= 1080 ? 'Full HD' : (h >= 720 ? 'HD' : 'SD'))),
-            url: directMuxed ? f.url : url,
-            audioUrl: '',
-            bytes: Number(f.fileSize || 0),
-            headers: directMuxed ? {} : { 'X-DownByIt-Use-Plugin': '1', 'X-DownByIt-Format': String(f.formatId || '') },
-            _score: score
-          });
-        }
-      }
-      const list = Array.from(byH.values()).sort((a, b) => b.height - a.height);
-      if (!list.length && res.formats[0]?.url) {
-        list.push({
-          height: 1080, fps: 30, label: 'Original Quality · MP4', badge: 'yt-dlp',
-          url: res.formats[0].url, audioUrl: '', bytes: Number(res.formats[0].fileSize || 0),
-          headers: { 'X-DownByIt-Use-Plugin': '1' }
-        });
-      }
-      const isSingleMode = Boolean(siteProfile && (siteProfile.extractor === 'instagram' || siteProfile.extractor === 'tiktok' || siteProfile.extractor === 'reddit' || siteProfile.extractor === 'pinterest' || /\/shorts\//i.test(url)));
-      const bestAud = audioOnlyFmts.sort((a, b) => (b.abr || 0) - (a.abr || 0))[0];
-      return {
-        platform: siteProfile?.name || res.extractor || 'Media Engine',
-        singleSource: isSingleMode || list.length <= 1,
-        isVertical: Boolean(siteProfile?.vertical || /\/shorts\//i.test(url)),
-        title: res.title || siteProfile?.name || 'Video',
-        channel: res.uploader || siteProfile?.name || '',
-        duration: formatDuration(res.durationSeconds || 0),
-        poster: res.thumbnail || '',
-        streams: isSingleMode && list.length > 1 ? [list[0]] : list,
-        bestAudio: { url: bestAud ? bestAud.url : url, bytes: Number(bestAud?.fileSize || 0), headers: { 'X-DownByIt-Use-Plugin': '1' } },
-        previewUrl: list.find(s => !String(s.url).includes('.m3u8') && String(s.url) !== url)?.url || ''
-      };
-    } catch (_) { return null; }
-  }
-
   async function resolveAnyUrlUnified(rawUrl) {
     const clean = normalizeUrl(rawUrl);
     const ytId = extractYouTubeId(clean);
     const profile = typeof window.lookupSiteProfile === 'function' ? window.lookupSiteProfile(clean) : null;
     const ext = profile ? profile.extractor : '';
 
-    // Fast path for native direct API sites first; fall back seamlessly to installed Companion yt-dlp plugin!
+    // Fast path for native direct API sites first, followed by universal DOM/media sniffer
     try {
       if (ytId) {
         const fastYt = await resolveYouTubeMetadataFast(ytId, /\/shorts\//i.test(clean));
@@ -1331,10 +1274,6 @@
         if (rg && rg.streams.length) { rg.singleSource = true; return rg; }
       }
     } catch (_) {}
-
-    // Try installed external yt-dlp + FFmpeg plugin if available for tricky/18+/unsupported sites!
-    const pluginRes = await resolveWithCompanionPlugin(clean, profile);
-    if (pluginRes) return pluginRes;
 
     if (ext === 'adult' || profile?.cat === 'adult' || /pornhub|xhamster|xvideos|xnxx|spankbang|redtube|youporn/i.test(clean)) {
       return await resolveAdultOrBlockedSite(clean, profile?.name || 'Video Stream');
@@ -1555,17 +1494,14 @@
         </div>
       `;
     } else if (sh.error) {
-      const deps = window.DownByIt && window.DownByIt.runtime ? window.DownByIt.runtime.getDependencies() : [];
-      const missingEngine = deps.find(d => !d.installed);
       scrollHtml = `
         <div class="status-card" style="margin-top:0; margin-bottom:14px">
           <div class="status-title">${esc(sh.error)}</div>
-          <p class="status-sub">${missingEngine ? 'Install the optional yt-dlp + FFmpeg engine for login/protected links.' : 'Try retrying or verify the post is public.'}</p>
+          <p class="status-sub">Try retrying or verify the post is public.</p>
         </div>
       `;
       footerHtml = `
-        <div class="sheet-actions" style="${missingEngine ? '' : 'grid-template-columns: 1fr'}">
-          ${missingEngine ? `<button class="btn-secondary" id="jm-install-engine" data-dep-id="${esc(missingEngine.id)}">Get Engine</button>` : ''}
+        <div class="sheet-actions" style="grid-template-columns: 1fr">
           <button class="btn-primary" id="jm-retry-extract">Retry</button>
         </div>
       `;
@@ -1748,13 +1684,10 @@
     ` : '';
 
     const totalSites = Array.isArray(window.DOWNBYIT_VIDEO_SITES) ? window.DOWNBYIT_VIDEO_SITES.length : 0;
-    const runtimeDeps = window.DownByIt && window.DownByIt.runtime ? window.DownByIt.runtime.getDependencies() : [];
-    const missingDep = runtimeDeps.find(d => !d.installed);
     const discoverHtml = !state.results.length && !state.searching ? `
       <div class="section-head"><span class="section-label">Discover</span></div>
       <div class="chip-strip">
         ${totalSites ? `<button class="chip accent-chip" id="jm-open-sites">${totalSites}+ Platforms</button>` : ''}
-        ${missingDep ? `<button class="chip accent-chip" id="jm-install-engine" data-dep-id="${esc(missingDep.id)}">Get yt-dlp + FFmpeg</button>` : ''}
         ${QUICK_TOPICS.map(t => `<button class="chip" data-quick-q="${esc(t)}">${esc(t)}</button>`).join('')}
       </div>
     ` : '';
@@ -1977,15 +1910,6 @@
     }
     if (el.id === 'jm-retry-extract' && state.sheet) {
       openQualitySheetForUrl(state.sheet.video.url, state.sheet.video);
-      return;
-    }
-    if (el.id === 'jm-install-engine') {
-      const depId = el.dataset.depId || 'ytdlp-ffmpeg-engine';
-      if (window.DownByIt && window.DownByIt.runtime) {
-        window.DownByIt.runtime.installDependency(depId);
-        toast('Downloading engine in Settings > Extensions…');
-        if (window.DownByIt.openSettings) window.DownByIt.openSettings();
-      }
       return;
     }
     if (el.id === 'jm-sheet-inspect') { triggerSelectedDownload(true); return; }
