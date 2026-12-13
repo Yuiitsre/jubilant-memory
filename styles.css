@@ -454,13 +454,15 @@ button {
   border-radius: 3px;
   background: var(--surface-3);
   margin: 0 auto 14px;
+  flex-shrink: 0;
 }
 
 .sheet-head {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+  flex-shrink: 0;
 }
 
 .sheet-thumb {
@@ -568,14 +570,24 @@ button {
   font-size: 14px;
   color: var(--text);
   margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .sites-cat-strip {
   display: flex;
+  align-items: center;
   gap: 6px;
   overflow-x: auto;
-  padding-bottom: 10px;
+  padding: 2px 0 10px;
+  margin-bottom: 6px;
+  min-height: 44px;
+  flex-shrink: 0;
   scrollbar-width: none;
+}
+
+.sites-cat-strip .fmt-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .sites-cat-strip::-webkit-scrollbar {

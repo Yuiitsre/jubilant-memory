@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "id": "jubilant-memory",
   "name": "Media Search & Stream",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "author": "Yuiitsre",
   "description": "Site-tailored 550+ video downloader, YouTube Search, Reels/Shorts 1-tap direct extractor, and online yt-dlp + FFmpeg runtime support.",
   "icon": "icon.png",
