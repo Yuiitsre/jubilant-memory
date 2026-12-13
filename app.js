@@ -101,6 +101,9 @@
 
   function syncNav() {
     const canBack = Boolean(state.sheet || state.query || state.results.length);
+    if (window.DownByIt && window.DownByIt.setDockVisible) {
+      window.DownByIt.setDockVisible(!state.sheet);
+    }
     if (window.DownByIt && window.DownByIt.updateNavState) {
       window.DownByIt.updateNavState(state.route || '#/search', canBack);
     }
@@ -529,21 +532,26 @@
     if (!sh) return '';
     const v = sh.video;
 
-    let bodyHtml = '';
+    let scrollHtml = '';
+    let footerHtml = '';
     if (sh.loading) {
-      bodyHtml = `
+      scrollHtml = `
         <div class="status-card" style="margin-top:0">
           <div class="spinner"></div>
           <div class="status-title">Fetching qualities…</div>
         </div>
       `;
     } else if (sh.error) {
-      bodyHtml = `
+      scrollHtml = `
         <div class="status-card" style="margin-top:0; margin-bottom:14px">
           <div class="status-title">${esc(sh.error)}</div>
           <p class="status-sub">You can still open this link in Downloader or Private Browser.</p>
         </div>
-        <button class="btn-primary" style="width:100%" id="jm-sheet-inspect">Open in Downloader</button>
+      `;
+      footerHtml = `
+        <div class="sheet-actions" style="grid-template-columns: 1fr">
+          <button class="btn-primary" id="jm-sheet-inspect">Open in Downloader</button>
+        </div>
       `;
     } else {
       const segHtml = `
@@ -591,9 +599,8 @@
         `;
       }
 
-      bodyHtml = `
-        ${segHtml}
-        ${listHtml}
+      scrollHtml = `${segHtml}${listHtml}`;
+      footerHtml = `
         <div class="sheet-actions">
           <button class="btn-secondary" id="jm-sheet-inspect">Options</button>
           <button class="btn-primary" id="jm-sheet-download">Download</button>
@@ -612,7 +619,8 @@
               <p class="sheet-sub">${esc([v.channel, v.duration].filter(Boolean).join(' · '))}</p>
             </div>
           </div>
-          ${bodyHtml}
+          <div class="sheet-scroll-body">${scrollHtml}</div>
+          ${footerHtml}
         </div>
       </div>
     `;

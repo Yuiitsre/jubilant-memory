@@ -83,7 +83,7 @@ button {
 
 .app-root {
   min-height: 100vh;
-  padding: 12px 18px var(--dock-pad);
+  padding: 12px 18px calc(var(--downbyit-dock-height, var(--dock-pad)) + 20px);
 }
 
 /* Header */
@@ -420,15 +420,24 @@ button {
 .sheet-panel {
   width: 100%;
   max-width: 540px;
-  max-height: 86vh;
-  overflow-y: auto;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
   background: var(--surface);
   border-top-left-radius: 26px;
   border-top-right-radius: 26px;
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
-  padding: 10px 18px 26px;
+  padding: 10px 18px 20px;
   animation: slideUp 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.sheet-scroll-body {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
 }
 
 @keyframes fadeIn {
@@ -572,6 +581,11 @@ button {
   display: grid;
   grid-template-columns: 1fr 1.35fr;
   gap: 10px;
+  flex-shrink: 0;
+  padding-top: 12px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .btn-secondary {
